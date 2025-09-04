@@ -1,0 +1,18 @@
+using Microsoft.EntityFrameworkCore;
+using ServicioSensorica.Models;
+
+namespace ServicioSensorica.Data
+{
+    public class AppDbContext : DbContext
+    {
+        public AppDbContext(DbContextOptions<AppDbContext> options)
+            : base(options)
+        {
+        }
+
+        public DbSet<Measurement> Measurements { get; set; }
+        public DbSet<Device> Devices { get; set; }
+        public DbSet<Unit_Measurement> Unit_Measurements { get; set; }
+
+    }
+}
