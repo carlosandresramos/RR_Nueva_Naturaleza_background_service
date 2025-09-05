@@ -180,6 +180,29 @@ namespace ServicioSensorica.Worker
                     };
 
                     db.Measurements.Add(measurement);
+
+                    var impact = GetImpactForSensor(sensorName, value);
+                    if (impact != null)
+                    {
+                        // Buscar ImpactId y System_TypeId en BD
+                        var impactType = await db.Impacts.FirstOrDefaultAsync(i => i.Impact_Type == impact, stoppingToken);
+                        var systemType = await db.System_Types.FirstOrDefaultAsync(s => s.Id == device.System_TypeId, stoppingToken);
+
+                        if (impactType != null && systemType != null)
+                        {
+                            var newEvent = new Event
+                            {
+                                Id = Guid.NewGuid(),
+                                Date = fechaHora.ToString("yyyy-MM-dd HH:mm:ss"),
+                                Notification = $"{sensorName} fuera de rango: {value}, su impacto es: ({impact})",
+                                DeviceId = device.Id,
+                                ImpactId = impactType.Id,
+                                System_TypeId = systemType.Id
+                            };
+                            db.Events.Add(newEvent);
+                        }
+                    }
+
                     _logger.LogInformation("Sensor {sensor}: {val} {unit} en {fecha}", sensorName, value, unit, fechaHora);
                 }
 
@@ -189,6 +212,59 @@ namespace ServicioSensorica.Worker
             {
                 _logger.LogError(ex, "Error procesando JSON recibido: {json}", json);
             }
+        }
+
+        private string? GetImpactForSensor(string sensor, decimal value)
+        {
+            switch (sensor)              
+            {
+                case "Nivel":
+                    if (value = 1) return "Alto";
+                    break;
+
+                case "HumedadAire": // Optimo en apicultura entre 50 y 70%
+                    if (value >= 90 || value <= 30) return "Alto";
+                    if (value >= 80 || value <= 40) return "Medio";
+                    if (value >= 70 || value <= 50) return "Bajo";
+                    break;
+
+                case "TemperaturaAire": // Optimo en apicultura entre 20 y 25 grados
+                    if (value >= 29 || value <= 16) return "Alto";
+                    if (value >= 27 || value <= 18) return "Medio";
+                    if (value >= 25 || value <= 20) return "Bajo";
+                    break;               
+
+                case "TemperaturaAgua": // Optimo en apicultura entre 12 y 18 grados
+                    if (value >= 22 || value <= 8) return "Alto";
+                    if (value >= 20 || value <= 10) return "Medio";
+                    if (value >= 18 || value <= 12) return "Bajo";
+                    break;
+
+                case "Conductividad": // Optimo en apicultura entre 130 y 500 ppm
+                    if (value >= 900 || value <= 50) return "Alto";
+                    if (value >= 700 || value <= 80) return "Medio";
+                    if (value >= 500 || value <= 130) return "Bajo";
+                    break;
+
+                case "Turbidez": // Optimo en apicultura entre 0 y 5 ppm
+                    if (value > 20) return "Alto";
+                    if (value > 10) return "Medio";
+                    if (value > 5) return "Bajo";      
+                    break;
+
+                case "Ph":
+                    if (value >= 9.5 || value <= 4.5) return "Alto";
+                    if (value >= 8.5 || value <= 5.5) return "Medio";
+                    if (value >= 7.5 || value <= 6.5) return "Bajo";
+                    break;
+
+                case "OxigenoDisuelto": // Optimo en apicultura entre 7 y 9 mg/L
+                    if (value >= 12 || value <= 4) return "Alto";
+                    if (value >= 10 || value <= 6) return "Medio";
+                    if (value >= 9 || value <= 7) return "Bajo";
+                    break;
+            }
+            return null; // sin impacto
         }
     }
 }

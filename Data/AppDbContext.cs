@@ -13,6 +13,9 @@ namespace ServicioSensorica.Data
         public DbSet<Measurement> Measurements { get; set; }
         public DbSet<Device> Devices { get; set; }
         public DbSet<Unit_Measurement> Unit_Measurements { get; set; }
+        public DbSet<System_Type> System_Types { get; set; }
+        public DbSet<Impact> Impacts { get; set; }
+        public DbSet<Event> Events { get; set; }
 
     }
 }
