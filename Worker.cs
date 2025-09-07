@@ -219,49 +219,49 @@ namespace ServicioSensorica.Worker
             switch (sensor)              
             {
                 case "Nivel":
-                    if (value = 1) return "Alto";
+                    if (value == 1m) return "Alto";
                     break;
 
                 case "HumedadAire": // Optimo en apicultura entre 50 y 70%
-                    if (value >= 90 || value <= 30) return "Alto";
-                    if (value >= 80 || value <= 40) return "Medio";
-                    if (value >= 70 || value <= 50) return "Bajo";
+                    if (value >= 90m || value <= 30m) return "Alto";
+                    if (value >= 80m || value <= 40m) return "Medio";
+                    if (value >= 70m || value <= 50m) return "Bajo";
                     break;
 
                 case "TemperaturaAire": // Optimo en apicultura entre 20 y 25 grados
-                    if (value >= 29 || value <= 16) return "Alto";
-                    if (value >= 27 || value <= 18) return "Medio";
-                    if (value >= 25 || value <= 20) return "Bajo";
+                    if (value >= 29m || value <= 16m) return "Alto";
+                    if (value >= 27m || value <= 18m) return "Medio";
+                    if (value >= 25m || value <= 20m) return "Bajo";
                     break;               
 
                 case "TemperaturaAgua": // Optimo en apicultura entre 12 y 18 grados
-                    if (value >= 22 || value <= 8) return "Alto";
-                    if (value >= 20 || value <= 10) return "Medio";
-                    if (value >= 18 || value <= 12) return "Bajo";
+                    if (value >= 22m || value <= 8m) return "Alto";
+                    if (value >= 20m || value <= 10m) return "Medio";
+                    if (value >= 18m || value <= 12m) return "Bajo";
                     break;
 
                 case "Conductividad": // Optimo en apicultura entre 130 y 500 ppm
-                    if (value >= 900 || value <= 50) return "Alto";
-                    if (value >= 700 || value <= 80) return "Medio";
-                    if (value >= 500 || value <= 130) return "Bajo";
+                    if (value >= 900m || value <= 50m) return "Alto";
+                    if (value >= 700m || value <= 80m) return "Medio";
+                    if (value >= 500m || value <= 130m) return "Bajo";
                     break;
 
                 case "Turbidez": // Optimo en apicultura entre 0 y 5 ppm
-                    if (value > 20) return "Alto";
-                    if (value > 10) return "Medio";
-                    if (value > 5) return "Bajo";      
+                    if (value > 20m) return "Alto";
+                    if (value > 10m) return "Medio";
+                    if (value > 5m) return "Bajo";      
                     break;
 
                 case "Ph":
-                    if (value >= 9.5 || value <= 4.5) return "Alto";
-                    if (value >= 8.5 || value <= 5.5) return "Medio";
-                    if (value >= 7.5 || value <= 6.5) return "Bajo";
+                    if (value >= 9.5m || value <= 4.5m) return "Alto";
+                    if (value >= 8.5m || value <= 5.5m) return "Medio";
+                    if (value >= 7.5m || value <= 6.5m) return "Bajo";
                     break;
 
                 case "OxigenoDisuelto": // Optimo en apicultura entre 7 y 9 mg/L
-                    if (value >= 12 || value <= 4) return "Alto";
-                    if (value >= 10 || value <= 6) return "Medio";
-                    if (value >= 9 || value <= 7) return "Bajo";
+                    if (value >= 12m || value <= 4m) return "Alto";
+                    if (value >= 10m || value <= 6m) return "Medio";
+                    if (value >= 9m || value <= 7m) return "Bajo";
                     break;
             }
             return null; // sin impacto
