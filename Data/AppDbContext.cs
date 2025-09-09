@@ -16,6 +16,7 @@ namespace ServicioSensorica.Data
         public DbSet<System_Type> System_Types { get; set; }
         public DbSet<Impact> Impacts { get; set; }
         public DbSet<Event> Events { get; set; }
+        public DbSet<Device_State> Device_States { get; set; }
 
     }
 }
