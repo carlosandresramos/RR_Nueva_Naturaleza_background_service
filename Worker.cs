@@ -68,7 +68,18 @@ namespace ServicioSensorica.Worker
                             _logger.LogInformation("Datos crudos recibidos: {json}", json);
 
                             if (!string.IsNullOrWhiteSpace(json))
-                                await ProcessJsonAsync(json, stoppingToken);
+                            {
+                                // Si empieza con CAMBIO: es mensaje de cambio de estado
+                                if (json.StartsWith("CAMBIO:"))
+                                {
+                                    await ProcessCambioAsync(json, stoppingToken);
+                                }
+                                else
+                                {
+                                    // Si no, lo tratamos como JSON de mediciones
+                                    await ProcessJsonAsync(json, stoppingToken);
+                                }
+                            }
                         }
                         catch (TimeoutException)
                         {
@@ -94,6 +105,52 @@ namespace ServicioSensorica.Worker
                     CerrarPuerto();
                     await Task.Delay(3000, stoppingToken); // Esperar antes de reintentar
                 }
+            }
+        }
+
+        private async Task ProcessCambioAsync(string message, CancellationToken stoppingToken)
+        {
+            try
+            {
+                var partes = message.Split(':');
+                if (partes.Length != 3)
+                {
+                    _logger.LogWarning("Formato inválido para mensaje de cambio: {message}", message);
+                    return;
+                }
+
+                string actuador = partes[1];
+                string estado = partes[2];
+
+                using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+                // Buscar dispositivo
+                var device = await db.Devices.FirstOrDefaultAsync(d => d.Device_Name == actuador, stoppingToken);
+                if (device == null)
+                {
+                    _logger.LogWarning("Dispositivo {actuador} no encontrado en BD.", actuador);
+                    return;
+                }
+
+                // Buscar estado en Device_Status
+                var status = await db.Device_States.FirstOrDefaultAsync(s => s.State_Name == estado, stoppingToken);
+                if (status == null)
+                {
+                    _logger.LogWarning("Estado {estado} no encontrado en BD.", estado);
+                    return;
+                }
+
+                // Actualizar estado
+                device.Device_StatusId = status.Id;
+                db.Devices.Update(device);
+                await db.SaveChangesAsync(stoppingToken);
+
+                _logger.LogInformation("Estado de {actuador} actualizado a {estado}.", actuador, estado);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error procesando cambio de estado: {message}", message);
             }
         }
 
