@@ -215,11 +215,11 @@ namespace ServicioSensorica.Worker
                         continue; // o puedes crear el device si quieres
                     }
 
-                    var unitMeasurement = await db.Unit_Measurements.FirstOrDefaultAsync(u => u.Name == unit, stoppingToken);
+                    var measurementType = await db.Measurement_Types.FirstOrDefaultAsync(u => u.Name == sensorName, stoppingToken);
 
-                    if (unitMeasurement == null)
+                    if (measurementType == null)
                     {
-                        _logger.LogError($"No se encontró la unidad '{unitMeasurement}' en la BD.");
+                        _logger.LogError($"No se encontró el tipo de medicion '{measurementType}' en la BD.");
                         continue; // o puedes crear la unidad
                     }
 
@@ -233,7 +233,7 @@ namespace ServicioSensorica.Worker
                         Value = value,
                         Date = fechaHora.ToString("yyyy-MM-dd HH:mm:ss"),
                         DeviceId = device.Id,
-                        Unit_MeasurementId = unitMeasurement.Id
+                        Measurement_TypeId = measurementType.Id
                     };
 
                     db.Measurements.Add(measurement);
