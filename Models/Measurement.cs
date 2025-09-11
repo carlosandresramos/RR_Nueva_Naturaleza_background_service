@@ -21,6 +21,6 @@ namespace ServicioSensorica.Models
         public Guid DeviceId { get; set; }
 
         [Required]
-        public Guid Unit_MeasurementId { get; set; }
+        public Guid Measurement_TypeId { get; set; }
     }
 }
