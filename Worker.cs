@@ -6,6 +6,7 @@ using ServicioSensorica.Models;
 using System.IO.Ports;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using System.Net.Http.Json;
 
 namespace ServicioSensorica.Worker
 {
@@ -112,6 +113,7 @@ namespace ServicioSensorica.Worker
         {
             try
             {
+                var Notify1;
                 var partes = message.Split(':');
                 if (partes.Length != 3)
                 {
@@ -144,7 +146,28 @@ namespace ServicioSensorica.Worker
                 // Actualizar estado
                 device.Device_StatusId = status.Id;
                 db.Devices.Update(device);
+
+                var impactType = await db.Impacts.FirstOrDefaultAsync(i => i.Impact_Type == "Nulo", stoppingToken);
+                var systemType = await db.System_Types.FirstOrDefaultAsync(s => s.Id == device.System_TypeId, stoppingToken);
+
+                if (impactType != null && systemType != null)
+                {
+                    var newEvent = new Event
+                    {
+                        Id = Guid.NewGuid(),
+                        Date = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                        Notification = $"El {device.Device_Name} fue: {status.State_Name}",
+                        Visto = false,
+                        DeviceId = device.Id,
+                        ImpactId = impactType.Id,
+                        System_TypeId = systemType.Id
+                    };
+                    db.Events.Add(newEvent);
+                    Notify1 = newEvent.Id;
+                }
+
                 await db.SaveChangesAsync(stoppingToken);
+                await NotificarBackend(Notify1);
 
                 _logger.LogInformation("Estado de {actuador} actualizado a {estado}.", actuador, estado);
             }
@@ -179,6 +202,7 @@ namespace ServicioSensorica.Worker
             {
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
+                var Notify2;
 
                 // 1. Revisar si viene fecha/hora en el JSON
                 DateTime fechaHora;
@@ -258,6 +282,7 @@ namespace ServicioSensorica.Worker
                                 System_TypeId = systemType.Id
                             };
                             db.Events.Add(newEvent);
+                            Notify2 = newEvent.Id;
                         }
                     }
 
@@ -265,11 +290,20 @@ namespace ServicioSensorica.Worker
                 }
 
                 await db.SaveChangesAsync(stoppingToken);
+                await NotificarBackend(Notify2);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error procesando JSON recibido: {json}", json);
             }
+        }
+
+        public async Task NotificarBackend(Guid eventId)
+        {
+            using var client = new HttpClient();
+            var backendUrl = "http://localhost:7054/api/ApiEvent/notify";
+
+            await client.PostAsJsonAsync(backendUrl, eventId);
         }
 
         private string? GetImpactForSensor(string sensor, decimal value)
