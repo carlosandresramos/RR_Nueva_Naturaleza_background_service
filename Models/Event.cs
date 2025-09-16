@@ -17,7 +17,7 @@ namespace ServicioSensorica.Models
 		public string Notification { get; set; } = string.Empty;
 
 		[Required]
-		public bool visto { get; set; } = false;
+		public bool Visto { get; set; } = false;
 
         // Foreign keys
 
