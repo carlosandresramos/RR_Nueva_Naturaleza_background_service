@@ -16,9 +16,12 @@ namespace ServicioSensorica.Models
 		[Required]
 		public string Notification { get; set; } = string.Empty;
 
-		// Foreign keys
-
 		[Required]
+		public bool visto { get; set; } = false;
+
+        // Foreign keys
+
+        [Required]
 		public Guid DeviceId { get; set; }
 
 		[Required]

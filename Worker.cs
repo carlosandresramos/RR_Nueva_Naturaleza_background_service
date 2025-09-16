@@ -252,6 +252,7 @@ namespace ServicioSensorica.Worker
                                 Id = Guid.NewGuid(),
                                 Date = fechaHora.ToString("yyyy-MM-dd HH:mm:ss"),
                                 Notification = $"{sensorName} fuera de rango: {value}, su impacto es: ({impact})",
+                                visto = false,
                                 DeviceId = device.Id,
                                 ImpactId = impactType.Id,
                                 System_TypeId = systemType.Id
