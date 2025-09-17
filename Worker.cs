@@ -113,7 +113,7 @@ namespace ServicioSensorica.Worker
         {
             try
             {
-                var Notify1;
+                var Notify1 = new Guid();
                 var partes = message.Split(':');
                 if (partes.Length != 3)
                 {
@@ -202,7 +202,7 @@ namespace ServicioSensorica.Worker
             {
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
-                var Notify2;
+                var Notify2 = new List<Guid>();
 
                 // 1. Revisar si viene fecha/hora en el JSON
                 DateTime fechaHora;
@@ -281,8 +281,8 @@ namespace ServicioSensorica.Worker
                                 ImpactId = impactType.Id,
                                 System_TypeId = systemType.Id
                             };
-                            db.Events.Add(newEvent);
-                            Notify2 = newEvent.Id;
+                            db.Events.Add(newEvent);                            
+                            Notify2.Add(newEvent.Id);
                         }
                     }
 
@@ -290,7 +290,10 @@ namespace ServicioSensorica.Worker
                 }
 
                 await db.SaveChangesAsync(stoppingToken);
-                await NotificarBackend(Notify2);
+                foreach (var id in Notify2)
+                {
+                    await NotificarBackend(id);
+                }
             }
             catch (Exception ex)
             {
@@ -301,7 +304,7 @@ namespace ServicioSensorica.Worker
         public async Task NotificarBackend(Guid eventId)
         {
             using var client = new HttpClient();
-            var backendUrl = "http://localhost:7054/api/ApiEvent/notify";
+            var backendUrl = "https://localhost:7054/api/ApiEvent/Notify";
 
             await client.PostAsJsonAsync(backendUrl, eventId);
         }
