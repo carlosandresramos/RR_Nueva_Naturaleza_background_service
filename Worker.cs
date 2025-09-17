@@ -303,11 +303,33 @@ namespace ServicioSensorica.Worker
 
         public async Task NotificarBackend(Guid eventId)
         {
-            using var client = new HttpClient();
             var backendUrl = "https://localhost:7054/api/ApiEvent/Notify";
 
-            await client.PostAsJsonAsync(backendUrl, eventId);
+            // Ignora siempre el certificado solo para desarrollo local
+            var handler = new HttpClientHandler
+            {
+                ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+            };
+
+            using var client = new HttpClient(handler);
+            try
+            {
+                var response = await client.PostAsJsonAsync(backendUrl, eventId);
+                if (!response.IsSuccessStatusCode)
+                {
+                    _logger.LogError("Error notificando al backend: {status}", response.StatusCode);
+                }
+                else
+                {
+                    _logger.LogInformation("Notificación enviada correctamente para {eventId}", eventId);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error enviando notificación al backend");
+            }
         }
+
 
         private string? GetImpactForSensor(string sensor, decimal value)
         {
