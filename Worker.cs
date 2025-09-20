@@ -31,7 +31,7 @@ namespace ServicioSensorica.Worker
                     // Intentar abrir el puerto
                     if (_serialPort == null || !_serialPort.IsOpen)
                     {
-                        _serialPort = new SerialPort("COM7", 9600)
+                        _serialPort = new SerialPort("COM5", 9600) ////////OJO //////// OJO //////// OJO //////////
                         {
                             NewLine = "\r\n",
                             ReadTimeout = 30000
@@ -339,43 +339,43 @@ namespace ServicioSensorica.Worker
                     if (value == 1m) return "Alto";
                     break;
 
-                case "HumedadAire": // Optimo en apicultura entre 50 y 70%
+                case "HumedadAire": // Optimo en apicultura entre 30% y 35%
                     if (value >= 90m || value <= 30m) return "Alto";
                     if (value >= 80m || value <= 40m) return "Medio";
                     if (value >= 70m || value <= 50m) return "Bajo";
                     break;
 
-                case "TemperaturaAire": // Optimo en apicultura entre 20 y 25 grados
+                case "TemperaturaAire": // Optimo en apicultura entre 35 y 40 grados
                     if (value >= 29m || value <= 16m) return "Alto";
                     if (value >= 27m || value <= 18m) return "Medio";
                     if (value >= 25m || value <= 20m) return "Bajo";
                     break;               
 
-                case "TemperaturaAgua": // Optimo en apicultura entre 12 y 18 grados
+                case "TemperaturaAgua": // Optimo en apicultura entre 12 y 18 grados // pendiente
                     if (value >= 22m || value <= 8m) return "Alto";
                     if (value >= 20m || value <= 10m) return "Medio";
                     if (value >= 18m || value <= 12m) return "Bajo";
                     break;
 
-                case "Conductividad": // Optimo en apicultura entre 130 y 500 ppm
+                case "Conductividad": // Optimo en apicultura entre 150 y 500 ppm
                     if (value >= 900m || value <= 50m) return "Alto";
                     if (value >= 700m || value <= 80m) return "Medio";
                     if (value >= 500m || value <= 130m) return "Bajo";
                     break;
 
-                case "Turbidez": // Optimo en apicultura entre 0 y 5 ppm
+                case "Turbidez": // Optimo en apicultura entre 0 y 5 ppm // pendiente
                     if (value > 20m) return "Alto";
                     if (value > 10m) return "Medio";
                     if (value > 5m) return "Bajo";      
                     break;
 
-                case "Ph":
+                case "Ph": // Optimo en apicultura entre 6.5 y 7.5
                     if (value >= 9.5m || value <= 4.5m) return "Alto";
                     if (value >= 8.5m || value <= 5.5m) return "Medio";
                     if (value >= 7.5m || value <= 6.5m) return "Bajo";
                     break;
 
-                case "OxigenoDisuelto": // Optimo en apicultura entre 7 y 9 mg/L
+                case "OxigenoDisuelto": // Optimo en apicultura entre 5 y 10 mg/L
                     if (value >= 12m || value <= 4m) return "Alto";
                     if (value >= 10m || value <= 6m) return "Medio";
                     if (value >= 9m || value <= 7m) return "Bajo";
