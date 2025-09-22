@@ -7,6 +7,7 @@ using System.IO.Ports;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.SignalR.Client;
 
 namespace ServicioSensorica.Worker
 {
@@ -15,6 +16,7 @@ namespace ServicioSensorica.Worker
         private readonly ILogger<Worker> _logger;
         private readonly IServiceScopeFactory _scopeFactory;
         private SerialPort? _serialPort;
+        private HubConnection _connection;
 
         private Dictionary<string, int> actuadores = new()
         {
@@ -32,14 +34,38 @@ namespace ServicioSensorica.Worker
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
+            
+            var connection = new HubConnectionBuilder()
+                .WithUrl("http://localhost:5005/Hubs/Actuators")
+                .WithAutomaticReconnect()
+                .Build();
+
+            connection.On<string, string>("ReceiveCommand", async (device, state) =>
+            {
+                _logger.LogInformation("Comando recibido desde backend: {device} -> {state}", device, state);
+                await EjecutarComando(device, state, stoppingToken);
+            });
+
+            try
+            {
+                await connection.StartAsync(stoppingToken);
+                _logger.LogInformation("Conectado a SignalR en backend");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error conectando con SignalR. Reintento en 5 segundos...");
+                await Task.Delay(5000, stoppingToken);
+            }
+
+            // 4. Tu bucle principal original
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
-                    // Intentar abrir el puerto
+                    // Intentar abrir el puerto si no está abierto
                     if (_serialPort == null || !_serialPort.IsOpen)
                     {
-                        _serialPort = new SerialPort("COM5", 9600) ////////OJO //////// OJO //////// OJO //////////
+                        _serialPort = new SerialPort("COM5", 9600)
                         {
                             NewLine = "\r\n",
                             ReadTimeout = 30000
@@ -68,7 +94,7 @@ namespace ServicioSensorica.Worker
                         }
                     }, stoppingToken);
 
-                    // Bucle de lectura
+                    // Bucle de lectura de mediciones
                     while (!stoppingToken.IsCancellationRequested && _serialPort?.IsOpen == true)
                     {
                         try
@@ -112,10 +138,11 @@ namespace ServicioSensorica.Worker
                 {
                     _logger.LogError(ex, "Error general en ExecuteAsync");
                     CerrarPuerto();
-                    await Task.Delay(3000, stoppingToken); // Esperar antes de reintentar
+                    await Task.Delay(3000, stoppingToken);
                 }
             }
         }
+
 
         private async Task ProcessCambioAsync(string message, CancellationToken stoppingToken)
         {
@@ -324,7 +351,7 @@ namespace ServicioSensorica.Worker
 
         public async Task NotificarBackend(Guid eventId)
         {
-            var backendUrl = "https://localhost:7054/api/ApiEvent/Notify";
+            var backendUrl = "http://localhost:5005/api/ApiEvent/Notify";
 
             // Ignora siempre el certificado solo para desarrollo local
             var handler = new HttpClientHandler
@@ -371,7 +398,7 @@ namespace ServicioSensorica.Worker
                     if (value >= 25m || value <= 20m) return "Bajo";
                     break;
 
-                case "TemperaturaAgua": // Optimo en apicultura entre 12 y 18 grados // pendiente
+                case "TemperaturaAgua": // Optimo en apicultura entre 10 y 15 grados
                     if (value >= 22m || value <= 8m) return "Alto";
                     if (value >= 20m || value <= 10m) return "Medio";
                     if (value >= 18m || value <= 12m) return "Bajo";
@@ -383,7 +410,7 @@ namespace ServicioSensorica.Worker
                     if (value >= 500m || value <= 130m) return "Bajo";
                     break;
 
-                case "Turbidez": // Optimo en apicultura entre 0 y 5 ppm // pendiente
+                case "Turbidez": // Optimo en apicultura entre 0 y 5 NTU // pendiente
                     if (value > 20m) return "Alto";
                     if (value > 10m) return "Medio";
                     if (value > 5m) return "Bajo";
@@ -626,6 +653,59 @@ namespace ServicioSensorica.Worker
                     break;
             }
         }
+
+        private async Task EjecutarComando(string device, string state, CancellationToken stoppingToken)
+        {
+            try
+            {
+                if (_serialPort == null || !_serialPort.IsOpen)
+                {
+                    _logger.LogError("Puerto serial no disponible para ejecutar comando");
+                    return;
+                }
+
+                string comando = ObtenerComando(device, state);
+                if (comando == null)
+                {
+                    _logger.LogWarning("No se encontró comando para {device} con estado {state}", device, state);
+                    return;
+                }
+
+                _serialPort.WriteLine(comando);
+                await updateState(device, state, stoppingToken);
+
+                _logger.LogInformation("Comando {comando} ejecutado en {device}", comando, device);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error ejecutando comando para {device}", device);
+            }
+        }
+
+        private string? ObtenerComando(string device, string state)
+        {
+            return (device, state) switch
+            {
+                ("Ventilador", "Activo") => "d",
+                ("Ventilador", "Inactivo") => "4",
+                ("Sumidero", "Activo") => "a",
+                ("Sumidero", "Inactivo") => "1",
+                ("Hidroponia", "Activo") => "b",
+                ("Hidroponia", "Inactivo") => "2",
+                ("Oxigeno", "Activo") => "c",
+                ("Oxigeno", "Inactivo") => "3",
+                ("Extractor", "Activo") => "e",
+                ("Extractor", "Inactivo") => "5",
+                ("Dosificador1", "Activo") => "x",
+                ("Dosificador1", "Inactivo") => "z",
+                ("Dosificador2", "Activo") => "y",
+                ("Dosificador2", "Inactivo") => "w",
+                ("Luces", "Activo") => "l",
+                ("Luces", "Inactivo") => "o",
+                _ => null
+            };
+        }
+
 
     }
 }
