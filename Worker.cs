@@ -16,6 +16,14 @@ namespace ServicioSensorica.Worker
         private readonly IServiceScopeFactory _scopeFactory;
         private SerialPort? _serialPort;
 
+        private Dictionary<string, int> actuadores = new()
+        {
+            { "Sumidero", 0 },
+            { "Ventilador", 0 },
+            { "Extractor", 0 },
+            { "Activo", 0 }
+        };
+
         public Worker(ILogger<Worker> logger, IServiceScopeFactory scopeFactory)
         {
             _logger = logger;
@@ -208,10 +216,12 @@ namespace ServicioSensorica.Worker
                 DateTime fechaHora;
                 if (root.TryGetProperty("FechaHora", out JsonElement fechaHoraElem))
                 {
+                    actuadores["Activado"] = 0;
                     fechaHora = DateTime.Parse(fechaHoraElem.GetString()!); // usa la fecha del CSV
                 }
                 else
                 {
+                    actuadores["Activado"] = 1;
                     fechaHora = DateTime.Now;
                 }
 
@@ -286,6 +296,8 @@ namespace ServicioSensorica.Worker
                         }
                     }
 
+
+
                     _logger.LogInformation("Sensor {sensor}: {val} {unit} en {fecha}", sensorName, value, unit, fechaHora);
                 }
 
@@ -294,6 +306,15 @@ namespace ServicioSensorica.Worker
                 {
                     await NotificarBackend(id);
                 }
+
+                if(actuadores["Activado"] == 1)
+                {
+                    foreach (var property in root.EnumerateObject())
+                    {
+                        await actuatorAutomate(property.Name, property.Value.GetProperty("valor").GetDecimal(), stoppingToken);
+                    }
+                }
+
             }
             catch (Exception ex)
             {
@@ -330,10 +351,9 @@ namespace ServicioSensorica.Worker
             }
         }
 
-
-        private string? GetImpactForSensor(string sensor, decimal value)
+          private string? GetImpactForSensor(string sensor, decimal value)
         {
-            switch (sensor)              
+            switch (sensor)
             {
                 case "Nivel":
                     if (value == 1m) return "Alto";
@@ -349,7 +369,7 @@ namespace ServicioSensorica.Worker
                     if (value >= 29m || value <= 16m) return "Alto";
                     if (value >= 27m || value <= 18m) return "Medio";
                     if (value >= 25m || value <= 20m) return "Bajo";
-                    break;               
+                    break;
 
                 case "TemperaturaAgua": // Optimo en apicultura entre 12 y 18 grados // pendiente
                     if (value >= 22m || value <= 8m) return "Alto";
@@ -366,7 +386,7 @@ namespace ServicioSensorica.Worker
                 case "Turbidez": // Optimo en apicultura entre 0 y 5 ppm // pendiente
                     if (value > 20m) return "Alto";
                     if (value > 10m) return "Medio";
-                    if (value > 5m) return "Bajo";      
+                    if (value > 5m) return "Bajo";
                     break;
 
                 case "Ph": // Optimo en apicultura entre 6.5 y 7.5
@@ -381,7 +401,231 @@ namespace ServicioSensorica.Worker
                     if (value >= 9m || value <= 7m) return "Bajo";
                     break;
             }
+
             return null; // sin impacto
         }
+
+        private async Task updateState(string actuador, string estado, CancellationToken stoppingToken)
+        {
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+                // Buscar dispositivo
+                var device = await db.Devices.FirstOrDefaultAsync(d => d.Device_Name == actuador, stoppingToken);
+                if (device == null)
+                {
+                    _logger.LogWarning("Dispositivo {actuador} no encontrado en BD.", actuador);
+                }
+
+                // Buscar estado en Device_Status
+                var status = await db.Device_States.FirstOrDefaultAsync(s => s.State_Name == estado, stoppingToken);
+                if (status == null)
+                {
+                    _logger.LogWarning("Estado {estado} no encontrado en BD.", estado);
+                }
+
+                // Actualizar estado
+                device.Device_StatusId = status.Id;
+                db.Devices.Update(device);
+
+                await db.SaveChangesAsync(stoppingToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error actualizando estado actuador en la BD");
+            }
+            
+        }
+
+        private async Task<bool> IsInAutoMode(string actuatorName, CancellationToken token)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+            var actuator = await db.Devices.FirstOrDefaultAsync(a => a.Device_Name == actuatorName);
+
+            var mode = await db.ActuatorModes
+                .Where(m => m.DeviceId == actuator.Id)
+                .Select(m => m.IsAutoMode)
+                .FirstOrDefaultAsync(token);
+
+            return mode;
+        }
+
+        private async Task actuatorAutomate(string sensor, decimal value, CancellationToken stoppingToken)
+        {
+            switch (sensor)
+            {
+                case "Nivel":
+                    if (!await IsInAutoMode("Sumidero", stoppingToken))
+                        break; // si está en manual, no hago nada
+
+                    if (value == 1m)
+                    {
+                        _serialPort.WriteLine("a");
+                        actuadores["Sumidero"] = 1;
+                        await updateState("Sumidero", "Activo", stoppingToken);
+                        break;
+                    }
+
+                    if (actuadores["Sumidero"] == 1)
+                    {
+                        _serialPort.WriteLine("1");
+                        actuadores["Sumidero"] = 0;
+                        await updateState("Sumidero", "Inactivo", stoppingToken);
+                    }
+                    break;
+
+                case "HumedadAire":
+                    if (!await IsInAutoMode("Extractor", stoppingToken) &&
+                        !await IsInAutoMode("Ventilador", stoppingToken))
+                        break;
+
+                    if (value >= 80m || value <= 40m)
+                    {
+                        if (value >= 80m)
+                        {
+                            if (await IsInAutoMode("Extractor", stoppingToken))
+                            {
+                                actuadores["Extractor"] = 1;
+                                _serialPort.WriteLine("e");
+                                await updateState("Extractor", "Activo", stoppingToken);
+                            }
+                            if (await IsInAutoMode("Ventilador", stoppingToken))
+                            {
+                                actuadores["Ventilador"] = 0;
+                                _serialPort.WriteLine("4");
+                                await updateState("Ventilador", "Inactivo", stoppingToken);
+                            }
+                            break;
+                        }
+                    }
+
+                    if (value >= 70m || value <= 50m)
+                    {
+                        if (value >= 70m)
+                        {
+                            if (await IsInAutoMode("Extractor", stoppingToken))
+                            {
+                                actuadores["Extractor"] = 0;
+                                _serialPort.WriteLine("5");
+                                await updateState("Extractor", "Inactivo", stoppingToken);
+                            }
+                            if (await IsInAutoMode("Ventilador", stoppingToken))
+                            {
+                                actuadores["Ventilador"] = 1;
+                                _serialPort.WriteLine("d");
+                                await updateState("Ventilador", "Activo", stoppingToken);
+                            }
+                            break;
+                        }
+                    }
+
+                    if (await IsInAutoMode("Extractor", stoppingToken) &&
+                        actuadores["Extractor"] == 1)
+                    {
+                        _serialPort.WriteLine("5");
+                        actuadores["Extractor"] = 0;
+                        await updateState("Extractor", "Inactivo", stoppingToken);
+                    }
+
+                    if (await IsInAutoMode("Ventilador", stoppingToken) &&
+                        actuadores["Ventilador"] == 1)
+                    {
+                        _serialPort.WriteLine("4");
+                        actuadores["Ventilador"] = 0;
+                        await updateState("Ventilador", "Inactivo", stoppingToken);
+                    }
+                    break;
+
+                case "TemperaturaAire":
+                    if (!await IsInAutoMode("Extractor", stoppingToken) &&
+                        !await IsInAutoMode("Ventilador", stoppingToken))
+                        break;
+
+                    if (value >= 27m || value <= 18m)
+                    {
+                        if (value >= 27m)
+                        {
+                            if (await IsInAutoMode("Extractor", stoppingToken))
+                            {
+                                actuadores["Extractor"] = 1;
+                                _serialPort.WriteLine("e");
+                                await updateState("Extractor", "Activo", stoppingToken);
+                            }
+                            if (await IsInAutoMode("Ventilador", stoppingToken))
+                            {
+                                actuadores["Ventilador"] = 0;
+                                _serialPort.WriteLine("4");
+                                await updateState("Ventilador", "Inactivo", stoppingToken);
+                            }
+                            break;
+                        }
+                    }
+
+                    if (value >= 25m || value <= 20m)
+                    {
+                        if (value >= 25m)
+                        {
+                            if (await IsInAutoMode("Extractor", stoppingToken))
+                            {
+                                actuadores["Extractor"] = 0;
+                                _serialPort.WriteLine("5");
+                                await updateState("Extractor", "Inactivo", stoppingToken);
+                            }
+                            if (await IsInAutoMode("Ventilador", stoppingToken))
+                            {
+                                actuadores["Ventilador"] = 1;
+                                _serialPort.WriteLine("d");
+                                await updateState("Ventilador", "Activo", stoppingToken);
+                            }
+                            break;
+                        }
+                    }
+
+                    if (await IsInAutoMode("Extractor", stoppingToken) &&
+                        actuadores["Extractor"] == 1)
+                    {
+                        _serialPort.WriteLine("5");
+                        actuadores["Extractor"] = 0;
+                        await updateState("Extractor", "Inactivo", stoppingToken);
+                    }
+
+                    if (await IsInAutoMode("Ventilador", stoppingToken) &&
+                        actuadores["Ventilador"] == 1)
+                    {
+                        _serialPort.WriteLine("4");
+                        actuadores["Ventilador"] = 0;
+                        await updateState("Ventilador", "Inactivo", stoppingToken);
+                    }
+                    break;
+
+                case "TemperaturaAgua":
+                    if (!await IsInAutoMode("Sumidero", stoppingToken))
+                        break;
+
+                    if (value >= 18m || value <= 12m)
+                    {
+                        if (value >= 18m)
+                        {
+                            _serialPort.WriteLine("a");
+                            actuadores["Sumidero"] = 1;
+                            await updateState("Sumidero", "Activo", stoppingToken);
+                            break;
+                        }
+                    }
+
+                    if (actuadores["Sumidero"] == 1)
+                    {
+                        _serialPort.WriteLine("1");
+                        actuadores["Sumidero"] = 0;
+                        await updateState("Sumidero", "Inactivo", stoppingToken);
+                    }
+                    break;
+            }
+        }
+
     }
 }

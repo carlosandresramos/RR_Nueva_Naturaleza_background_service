@@ -18,6 +18,7 @@ namespace ServicioSensorica.Data
         public DbSet<Event> Events { get; set; }
         public DbSet<Device_State> Device_States { get; set; }
         public DbSet<Measurement_Type> Measurement_Types { get; set; }
+        public DbSet<ActuatorMode> ActuatorModes { get; set; }
 
     }
 }
