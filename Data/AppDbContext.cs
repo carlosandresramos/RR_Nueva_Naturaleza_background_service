@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ServicioSensorica.Models;
+using ServicioSensorica.Worker.Models;
 
 namespace ServicioSensorica.Data
 {
@@ -19,6 +20,9 @@ namespace ServicioSensorica.Data
         public DbSet<Device_State> Device_States { get; set; }
         public DbSet<Measurement_Type> Measurement_Types { get; set; }
         public DbSet<ActuatorMode> ActuatorModes { get; set; }
+        public DbSet<ControlRules> ControlRules { get; set; }
+        public DbSet<ControlRuleActuator> ControlRuleActuators { get; set; }
+        public DbSet<Schedule> Schedules { get; set; }
 
     }
 }
