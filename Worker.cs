@@ -60,6 +60,12 @@ namespace ServicioSensorica.Worker
             {
                 try
                 {
+                    if (connection.State == HubConnectionState.Disconnected)
+                    {
+                        _logger.LogWarning("SignalR desconectado, intentando reconectar...");
+                        connection = await CrearConexionSignalR(stoppingToken);
+                    }
+
                     // Intentar abrir el puerto si no está abierto
                     if (_serialPort == null || !_serialPort.IsOpen)
                     {
@@ -182,6 +188,39 @@ namespace ServicioSensorica.Worker
             }
         }
 
+        private async Task<HubConnection> CrearConexionSignalR(CancellationToken stoppingToken)
+        {
+            HubConnection? connection = null;
+
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    connection = new HubConnectionBuilder()
+                        .WithUrl("http://localhost:5005/Hubs/Actuators")
+                        .WithAutomaticReconnect()
+                        .Build();
+
+                    connection.On<string, string>("ReceiveCommand", async (device, state) =>
+                    {
+                        _logger.LogInformation("Comando recibido desde backend: {device} -> {state}", device, state);
+                        await EjecutarComando(device, state, stoppingToken);
+                    });
+
+                    await connection.StartAsync(stoppingToken);
+                    _logger.LogInformation("Conectado a SignalR en backend");
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error conectando con SignalR. Reintentando en 5 segundos...");
+                    await Task.Delay(5000, stoppingToken); // Esperamos antes de reintentar
+                }
+            }
+
+            return connection!;
+        }
+
 
         private async Task ProcessCambioAsync(string message, CancellationToken stoppingToken)
         {
@@ -269,7 +308,133 @@ namespace ServicioSensorica.Worker
             }
         }
 
+        private async Task ProcessJsonAsync(string json, CancellationToken stoppingToken)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
 
+                if (root.ValueKind == JsonValueKind.Array)
+                {
+                    // Si es un array, procesar cada objeto en él
+                    foreach (var element in root.EnumerateArray())
+                    {
+                        await ProcessSingleMeasurementAsync(element, stoppingToken);
+                    }
+                }
+                else if (root.ValueKind == JsonValueKind.Object)
+                {
+                    // Si es un solo objeto, procesar como siempre
+                    await ProcessSingleMeasurementAsync(root, stoppingToken);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error procesando JSON recibido: {json}", json);
+            }
+        }
+
+        private async Task ProcessSingleMeasurementAsync(JsonElement root, CancellationToken stoppingToken)
+        {
+            var Notify2 = new List<Guid>();
+
+            DateTime fechaHora;
+            if (root.TryGetProperty("FechaHora", out JsonElement fechaHoraElem))
+            {
+                actuadores["Activado"] = 0;
+                fechaHora = DateTime.Parse(fechaHoraElem.GetString()!);
+            }
+            else
+            {
+                actuadores["Activado"] = 1;
+                fechaHora = DateTime.Now;
+            }
+
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.Name == "FechaHora") continue;
+
+                string sensorName = property.Name;
+                var sensorData = property.Value;
+
+                decimal value = sensorData.GetProperty("valor").GetDecimal();
+                string unit = sensorData.GetProperty("unidad").GetString() ?? "";
+
+                var device = await db.Devices.FirstOrDefaultAsync(d => d.Device_Name == sensorName, stoppingToken);
+                if (device == null)
+                {
+                    _logger.LogError($"No se encontró un dispositivo con nombre '{sensorName}' en la BD.");
+                    continue;
+                }
+
+                var measurementType = await db.Measurement_Types.FirstOrDefaultAsync(u => u.Name == sensorName, stoppingToken);
+                if (measurementType == null)
+                {
+                    _logger.LogError($"No se encontró el tipo de medición '{sensorName}' en la BD.");
+                    continue;
+                }
+
+                var measurement = new Measurement
+                {
+                    Id = Guid.NewGuid(),
+                    Value = value,
+                    Date = fechaHora.ToString("yyyy-MM-dd HH:mm:ss"),
+                    DeviceId = device.Id,
+                    Measurement_TypeId = measurementType.Id
+                };
+                db.Measurements.Add(measurement);
+
+                var rule = await db.ControlRules.FirstOrDefaultAsync(r => r.DeviceId == device.Id);
+                if (rule != null)
+                {
+                    var impact = GetImpactForSensor(rule.Max, rule.Min, value);
+                    if (impact != null)
+                    {
+                        var impactType = await db.Impacts.FirstOrDefaultAsync(i => i.Impact_Type == impact, stoppingToken);
+                        var systemType = await db.System_Types.FirstOrDefaultAsync(s => s.Id == device.System_TypeId, stoppingToken);
+
+                        if (impactType != null && systemType != null)
+                        {
+                            var newEvent = new Event
+                            {
+                                Id = Guid.NewGuid(),
+                                Date = fechaHora.ToString("yyyy-MM-dd HH:mm:ss"),
+                                Notification = $"{sensorName} fuera de rango: {value}, su impacto es: ({impact})",
+                                Visto = false,
+                                DeviceId = device.Id,
+                                ImpactId = impactType.Id,
+                                System_TypeId = systemType.Id
+                            };
+                            db.Events.Add(newEvent);
+                            Notify2.Add(newEvent.Id);
+                        }
+                    }
+                }
+
+                _logger.LogInformation("Sensor {sensor}: {val} {unit} en {fecha}", sensorName, value, unit, fechaHora);
+            }
+
+            await db.SaveChangesAsync(stoppingToken);
+            foreach (var id in Notify2)
+            {
+                await NotificarBackend(id);
+            }
+
+            if (actuadores["Activado"] == 1)
+            {
+                foreach (var property in root.EnumerateObject())
+                {
+                    await actuatorAutomate(property.Name, property.Value.GetProperty("valor").GetDecimal(), stoppingToken);
+                }
+            }
+        }
+
+
+        /*
         private async Task ProcessJsonAsync(string json, CancellationToken stoppingToken)
         {
             try
@@ -381,7 +546,7 @@ namespace ServicioSensorica.Worker
             {
                 _logger.LogError(ex, "Error procesando JSON recibido: {json}", json);
             }
-        }
+        }*/
 
         public async Task NotificarBackend(Guid eventId)
         {
@@ -417,9 +582,9 @@ namespace ServicioSensorica.Worker
             decimal? rango = maxOptimo - minOptimo;
             decimal ampliacion = 0.4m;
 
-            if (value < minOptimo + (ampliacion * rango) * 2 || value > maxOptimo - (ampliacion * rango) * 2) return "Alto";
+            if (value < minOptimo - (ampliacion * rango) * 2 || value > maxOptimo + (ampliacion * rango) * 2) return "Alto";
 
-            if (value < minOptimo + ampliacion * rango || value > maxOptimo - ampliacion * rango) return "Medio";
+            if (value < minOptimo - ampliacion * rango || value > maxOptimo + ampliacion * rango) return "Medio";
 
             if (value < minOptimo || value > maxOptimo) return "Bajo";
 
