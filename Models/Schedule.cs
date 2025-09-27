@@ -17,6 +17,8 @@ namespace ServicioSensorica.Worker.Models
         public int Hour { get; set; }        
         [Required]
         public int Minute { get; set; }
+        [Required]
+        public int DurationSeconds { get; set; }
         // Foreign keys
         [Required]
         public Guid DeviceId { get; set; }
