@@ -18,6 +18,7 @@ namespace ServicioSensorica.Worker
         private readonly IServiceScopeFactory _scopeFactory;
         private SerialPort? _serialPort;
         private HubConnection _connection;
+        private HubConnection _dosificadorConnection;
 
         private Dictionary<string, int> actuadores = new()
         {
@@ -32,28 +33,12 @@ namespace ServicioSensorica.Worker
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            
-            var connection = new HubConnectionBuilder()
-                .WithUrl("http://localhost:5005/Hubs/Actuators")
-                .WithAutomaticReconnect()
-                .Build();
 
-            connection.On<string, string>("ReceiveCommand", async (device, state) =>
-            {
-                _logger.LogInformation("Comando recibido desde backend: {device} -> {state}", device, state);
-                await EjecutarComando(device, state, stoppingToken);
-            });
+            // Crear conexión de actuadores con reconexión automática
+            var connection = await CrearConexionSignalR(stoppingToken);
 
-            try
-            {
-                await connection.StartAsync(stoppingToken);
-                _logger.LogInformation("Conectado a SignalR en backend");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error conectando con SignalR. Reintento en 5 segundos...");
-                await Task.Delay(5000, stoppingToken);
-            }
+            // Crear conexión del nuevo Hub de dosificadores con reconexión automática
+            _dosificadorConnection = await CrearConexionDosificadores(stoppingToken);
 
             // 4. Tu bucle principal original
             while (!stoppingToken.IsCancellationRequested)
@@ -62,21 +47,48 @@ namespace ServicioSensorica.Worker
                 {
                     if (connection.State == HubConnectionState.Disconnected)
                     {
-                        _logger.LogWarning("SignalR desconectado, intentando reconectar...");
+                        _logger.LogWarning("SignalR (Actuators) desconectado, intentando reconectar...");
                         connection = await CrearConexionSignalR(stoppingToken);
                     }
 
-                    // Intentar abrir el puerto si no está abierto
+                    if (_dosificadorConnection.State == HubConnectionState.Disconnected)
+                    {
+                        _logger.LogWarning("SignalR (Dosificadores) desconectado, intentando reconectar...");
+                        _dosificadorConnection = await CrearConexionDosificadores(stoppingToken);
+                    }
+
                     if (_serialPort == null || !_serialPort.IsOpen)
                     {
-                        _serialPort = new SerialPort("COM5", 9600)
-                        {
-                            NewLine = "\r\n",
-                            ReadTimeout = 30000
-                        };
+                        using var scope = _scopeFactory.CreateScope();
+                        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-                        _serialPort.Open();
-                        _logger.LogInformation("Puerto serial conectado.");
+                        var config = await db.SerialPortConfigs.FirstOrDefaultAsync(stoppingToken);
+
+                        if (config == null)
+                        {
+                            _logger.LogWarning("⚠️ No se encontró configuración del puerto serial en la base de datos.");
+                            await Task.Delay(5000, stoppingToken);
+                            continue; 
+                        }
+
+                        try
+                        {
+                            _serialPort = new SerialPort(config.PortName, config.BaudRate)
+                            {
+                                NewLine = "\r\n",
+                                ReadTimeout = 30000
+                            };
+
+                            _serialPort.Open();
+                            _logger.LogInformation("✅ Puerto serial conectado en {port} a {baud} baudios.", config.PortName, config.BaudRate);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "❌ Error al conectar con el puerto serial {port} a {baud}", config.PortName, config.BaudRate);
+                            CerrarPuerto();
+                            await Task.Delay(5000, stoppingToken);
+                            continue;
+                         }
                     }
 
                     _ = Task.Run(async () =>
@@ -104,9 +116,9 @@ namespace ServicioSensorica.Worker
 
                                         if (_serialPort?.IsOpen == true)
                                         {
-                                            string comando = $"{device.Device_Name}:ON";
+                                            string comando = $"{device.Device_Name}:ON:{schedule.DurationSeconds}";
                                             _serialPort.WriteLine(comando);
-                                            _logger.LogInformation("Comando enviado: {cmd}", comando);
+                                            await updateState(device.Device_Name, "Activo", stoppingToken);
                                         }
                                     }
                                 }
@@ -156,7 +168,6 @@ namespace ServicioSensorica.Worker
                                 }
                                 else
                                 {
-                                    // Si no, lo tratamos como JSON de mediciones
                                     await ProcessJsonAsync(json, stoppingToken);
                                 }
                             }
@@ -169,7 +180,7 @@ namespace ServicioSensorica.Worker
                         {
                             _logger.LogWarning("Conexión serial perdida. Intentando reconectar...");
                             CerrarPuerto();
-                            break; // Salimos para que el while externo intente reconectar
+                            break; 
                         }
                         catch (Exception ex)
                         {
@@ -186,6 +197,33 @@ namespace ServicioSensorica.Worker
                     await Task.Delay(3000, stoppingToken);
                 }
             }
+        }
+
+        private async Task<HubConnection> CrearConexionDosificadores(CancellationToken stoppingToken)
+        {
+            HubConnection? connection = null;
+
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    connection = new HubConnectionBuilder()
+                        .WithUrl("http://localhost:5005/Hubs/Dosificadores")
+                        .WithAutomaticReconnect()
+                        .Build();
+
+                    await connection.StartAsync(stoppingToken);
+                    _logger.LogInformation("✅ Conectado al Hub de Dosificadores");
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "❌ Error conectando con Hub de Dosificadores. Reintentando en 5 segundos...");
+                    await Task.Delay(5000, stoppingToken);
+                }
+            }
+
+            return connection!;
         }
 
         private async Task<HubConnection> CrearConexionSignalR(CancellationToken stoppingToken)
@@ -214,7 +252,7 @@ namespace ServicioSensorica.Worker
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Error conectando con SignalR. Reintentando en 5 segundos...");
-                    await Task.Delay(5000, stoppingToken); // Esperamos antes de reintentar
+                    await Task.Delay(5000, stoppingToken); 
                 }
             }
 
@@ -280,6 +318,19 @@ namespace ServicioSensorica.Worker
                 }
 
                 await db.SaveChangesAsync(stoppingToken);
+
+                if (_dosificadorConnection != null && _dosificadorConnection.State == HubConnectionState.Connected)
+                {
+                    await _dosificadorConnection.InvokeAsync(
+                        "NotificarEstadoDosificador",
+                        device.Device_Name,
+                        status.State_Name,
+                        cancellationToken: stoppingToken
+                    );
+
+                    _logger.LogInformation("Notificado al Hub de Dosificadores: {actuador} -> {estado}", device.Device_Name, status.State_Name);
+                }
+
                 await NotificarBackend(Notify1);
 
                 _logger.LogInformation("Estado de {actuador} actualizado a {estado}.", actuador, estado);
@@ -552,7 +603,6 @@ namespace ServicioSensorica.Worker
         {
             var backendUrl = "http://localhost:5005/api/ApiEvent/Notify";
 
-            // Ignora siempre el certificado solo para desarrollo local
             var handler = new HttpClientHandler
             {
                 ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
@@ -588,7 +638,7 @@ namespace ServicioSensorica.Worker
 
             if (value < minOptimo || value > maxOptimo) return "Bajo";
 
-            return null; // sin impacto
+            return null; 
         }
 
         private async Task updateState(string actuador, string estado, CancellationToken stoppingToken)
@@ -598,25 +648,36 @@ namespace ServicioSensorica.Worker
                 using var scope = _scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-                // Buscar dispositivo
+                
                 var device = await db.Devices.FirstOrDefaultAsync(d => d.Device_Name == actuador, stoppingToken);
                 if (device == null)
                 {
                     _logger.LogWarning("Dispositivo {actuador} no encontrado en BD.", actuador);
                 }
 
-                // Buscar estado en Device_Status
+         
                 var status = await db.Device_States.FirstOrDefaultAsync(s => s.State_Name == estado, stoppingToken);
                 if (status == null)
                 {
                     _logger.LogWarning("Estado {estado} no encontrado en BD.", estado);
                 }
 
-                // Actualizar estado
                 device.Device_StatusId = status.Id;
                 db.Devices.Update(device);
 
                 await db.SaveChangesAsync(stoppingToken);
+
+                if (_dosificadorConnection != null && _dosificadorConnection.State == HubConnectionState.Connected)
+                {
+                    await _dosificadorConnection.InvokeAsync(
+                        "NotificarEstadoDosificador",
+                        device,
+                        estado,
+                        cancellationToken: stoppingToken
+                    );
+
+                    _logger.LogInformation("📡 Notificado inicio al Hub de Dosificadores: {device} -> {state}", device, estado);
+                }
             }
             catch (Exception ex)
             {
@@ -718,8 +779,7 @@ namespace ServicioSensorica.Worker
                     foreach (var a in actuators)
                     {
                         var currentState = await GetActuatorState(a.DeviceName, stoppingToken);
-                        if (currentState == 1) // actualmente ON
-                        {
+                        if (currentState == 1) { 
                             toConsiderForOff.Add(a);
                         }
                     }
@@ -785,7 +845,7 @@ namespace ServicioSensorica.Worker
                 string comando = $"{device}:{(state == "Activo" ? "ON" : "OFF")}";
 
                 _serialPort.WriteLine(comando);
-                await updateState(device, state, stoppingToken);
+                if(device != "RESET") await updateState(device, state, stoppingToken);
 
                 _logger.LogInformation("Comando {comando} ejecutado en {device}", comando, device);
             }

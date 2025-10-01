@@ -23,6 +23,7 @@ namespace ServicioSensorica.Data
         public DbSet<ControlRules> ControlRules { get; set; }
         public DbSet<ControlRuleActuator> ControlRuleActuators { get; set; }
         public DbSet<Schedule> Schedules { get; set; }
+        public DbSet<SerialPortConfig> SerialPortConfigs { get; set; }
 
     }
 }
