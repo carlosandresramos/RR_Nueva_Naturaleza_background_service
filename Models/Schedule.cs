@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 namespace ServicioSensorica.Worker.Models
 {
-    [Table("Shedules")]
+    [Table("Schedules")]
     public class Schedule
     {
         [Key] //Data Annotations
