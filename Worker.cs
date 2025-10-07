@@ -771,6 +771,34 @@ namespace ServicioSensorica.Worker
 
                 if (isAbove)
                 {
+                    var toConsiderForOff = new List<dynamic>();
+
+                    foreach (var a in actuators)
+                    {
+                        var currentState = await GetActuatorState(a.DeviceName, stoppingToken);
+                        if (currentState == 1)
+                        {
+                            toConsiderForOff.Add(a);
+                        }
+                    }
+
+                    foreach (var a in toConsiderForOff)
+                    {
+
+                        bool shouldTurnOff = false;
+                        
+                        if (string.Equals(a.TriggerType, "Deficit", StringComparison.OrdinalIgnoreCase) && rule.Min.HasValue && value >= rule.Min.Value)
+                        {
+                            shouldTurnOff = true;
+                        }
+
+                        if (!shouldTurnOff) continue;
+                        if (!await IsInAutoMode(a.DeviceName, stoppingToken)) continue;
+
+                        await SendCommandAsync(a.DeviceName, "OFF", stoppingToken);
+                        await updateState(a.DeviceName, "Inactivo", stoppingToken);
+                    }
+
                     var toActivate = actuators
                         .Where(a => string.Equals(a.TriggerType, "Exceso", StringComparison.OrdinalIgnoreCase)
                                  || string.Equals(a.TriggerType, "Ambos", StringComparison.OrdinalIgnoreCase))
@@ -788,6 +816,34 @@ namespace ServicioSensorica.Worker
                 }
                 else if (isBelow)
                 {
+                    var toConsiderForOff = new List<dynamic>();
+
+                    foreach (var a in actuators)
+                    {
+                        var currentState = await GetActuatorState(a.DeviceName, stoppingToken);
+                        if (currentState == 1)
+                        {
+                            toConsiderForOff.Add(a);
+                        }
+                    }
+
+                    foreach (var a in toConsiderForOff)
+                    {
+
+                        bool shouldTurnOff = false;
+
+                        if (string.Equals(a.TriggerType, "Exceso", StringComparison.OrdinalIgnoreCase) && rule.Min.HasValue && value >= rule.Min.Value)
+                        {
+                            shouldTurnOff = true;
+                        }
+
+                        if (!shouldTurnOff) continue;
+                        if (!await IsInAutoMode(a.DeviceName, stoppingToken)) continue;
+
+                        await SendCommandAsync(a.DeviceName, "OFF", stoppingToken);
+                        await updateState(a.DeviceName, "Inactivo", stoppingToken);
+                    }
+
                     var toActivate = actuators
                         .Where(a => string.Equals(a.TriggerType, "Deficit", StringComparison.OrdinalIgnoreCase)
                                  || string.Equals(a.TriggerType, "Ambos", StringComparison.OrdinalIgnoreCase))
