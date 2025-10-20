@@ -6,9 +6,11 @@ using Microsoft.Extensions.Logging;
 using ServicioSensorica.Data;
 using ServicioSensorica.Models;
 using System;
+using System.Globalization;
 using System.IO.Ports;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ServicioSensorica.Worker
 {
@@ -26,6 +28,8 @@ namespace ServicioSensorica.Worker
         {
             { "Activo", 0 }
         };
+
+        private readonly Dictionary<Guid, DateTime> _ultimaEjecucion = new();
 
         public Worker(ILogger<Worker> logger, IServiceScopeFactory scopeFactory)
         {
@@ -114,30 +118,54 @@ namespace ServicioSensorica.Worker
                                 int currentHour = now.Hour;
                                 int currentMinute = now.Minute;
 
-                                var schedules = await db.Schedules.ToListAsync(stoppingToken);   
+                                var schedules = await db.Schedules.ToListAsync(stoppingToken);
 
                                 foreach (var schedule in schedules)
                                 {
+                                    // ✅ Comprobamos si la hora y minuto coinciden
                                     if (schedule.Hour == currentHour && schedule.Minute == currentMinute)
                                     {
-                                        var device = await db.Devices.FirstOrDefaultAsync(s => s.Id == schedule.DeviceId, stoppingToken);
-                                        _logger.LogInformation("Ejecutando dosificación para {device} a las {hour:D2}:{minute:D2}",
-                                            device.Device_Name, currentHour, currentMinute);
-
-                                        if (_serialPort?.IsOpen == true)
+                                        // ✅ Verificamos si ya se ejecutó hoy en ese minuto
+                                        if (!_ultimaEjecucion.ContainsKey(schedule.Id) ||
+                                            _ultimaEjecucion[schedule.Id].Date != now.Date ||
+                                            _ultimaEjecucion[schedule.Id].Hour != currentHour ||
+                                            _ultimaEjecucion[schedule.Id].Minute != currentMinute)
                                         {
-                                            string comando = $"{device.Device_Name}:ON:{schedule.DurationSeconds}";
-                                            _serialPort.WriteLine(comando);
-                                            await updateState(device.Device_Name, "Activo", stoppingToken);
+                                            var device = await db.Devices.FirstOrDefaultAsync(s => s.Id == schedule.DeviceId, stoppingToken);
+                                            if (device == null)
+                                            {
+                                                _logger.LogWarning("⚠ Dispositivo con ID {id} no encontrado para el horario {scheduleId}", schedule.DeviceId, schedule.Id);
+                                                continue;
+                                            }
+
+                                            _logger.LogInformation("⏰ Ejecutando dosificación para {device} a las {hour:D2}:{minute:D2}",
+                                                device.Device_Name, currentHour, currentMinute);
+
+                                            if (_serialPort?.IsOpen == true)
+                                            {
+                                                string comando = $"{device.Device_Name}:ON:{schedule.DurationSeconds}";
+                                                _serialPort.WriteLine(comando);
+                                                await updateState(device.Device_Name, "Activo", stoppingToken);
+
+                                                _logger.LogInformation("✅ Comando enviado: {cmd}", comando);
+                                            }
+
+                                            // ✅ Registramos el momento exacto en que se ejecutó
+                                            _ultimaEjecucion[schedule.Id] = now;
+                                        }
+                                        else
+                                        {
+                                            _logger.LogInformation("⏳ Ya se ejecutó la dosificación para {device} en este minuto, se omitirá.", schedule.DeviceId);
                                         }
                                     }
                                 }
                             }
                             catch (Exception ex)
                             {
-                                _logger.LogError(ex, "Error verificando horarios de dosificación");
+                                _logger.LogError(ex, "❌ Error verificando horarios de dosificación");
                             }
 
+                            // Esperamos 1 minuto antes de volver a revisar
                             await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
                         }
                     }, stoppingToken);
@@ -166,6 +194,7 @@ namespace ServicioSensorica.Worker
                     {
                         try
                         {
+                            _logger.LogInformation("Esperando datos...");
                             string? json = _serialPort.ReadLine();
                             _logger.LogInformation("Datos crudos recibidos: {json}", json);
 
@@ -246,7 +275,7 @@ namespace ServicioSensorica.Worker
                 try
                 {
                     connection = new HubConnectionBuilder()
-                        .WithUrl("http://localhost:5005/Hubs/Dosificadores")
+                        .WithUrl("http://localhost:5005/Hubs/State")
                         .WithAutomaticReconnect()
                         .Build();
 
@@ -397,6 +426,8 @@ namespace ServicioSensorica.Worker
             }
         }
 
+             
+
         private async Task ProcessJsonAsync(string json, CancellationToken stoppingToken)
         {
             try
@@ -448,6 +479,7 @@ namespace ServicioSensorica.Worker
                 _logger.LogError(ex, "Error procesando JSON recibido: {json}", json);
             }
         }
+
 
         private async Task ProcessSingleMeasurementAsync(JsonElement root, CancellationToken stoppingToken)
         {
@@ -547,7 +579,7 @@ namespace ServicioSensorica.Worker
             }
         }
 
-
+        
         /*
         private async Task ProcessJsonAsync(string json, CancellationToken stoppingToken)
         {
@@ -734,12 +766,12 @@ namespace ServicioSensorica.Worker
                 {
                     await _dosificadorConnection.InvokeAsync(
                         "NotificarEstadoDosificador",
-                        device,
+                        device.Device_Name,
                         estado,
                         cancellationToken: stoppingToken
                     );
 
-                    _logger.LogInformation("📡 Notificado inicio al Hub de Dosificadores: {device} -> {state}", device, estado);
+                    _logger.LogInformation("📡 Notificado inicio al Hub de Dosificadores: {device} -> {state}", device.Device_Name, estado);
                 }
             }
             catch (Exception ex)
@@ -802,6 +834,34 @@ namespace ServicioSensorica.Worker
 
                 if (isAbove)
                 {
+                    var toConsiderForOff = new List<dynamic>();
+
+                    foreach (var a in actuators)
+                    {
+                        var currentState = await GetActuatorState(a.DeviceName, stoppingToken);
+                        if (currentState == 1)
+                        {
+                            toConsiderForOff.Add(a);
+                        }
+                    }
+
+                    foreach (var a in toConsiderForOff)
+                    {
+
+                        bool shouldTurnOff = false;
+                        
+                        if (string.Equals(a.TriggerType, "Deficit", StringComparison.OrdinalIgnoreCase) && rule.Min.HasValue && value >= rule.Min.Value)
+                        {
+                            shouldTurnOff = true;
+                        }
+
+                        if (!shouldTurnOff) continue;
+                        if (!await IsInAutoMode(a.DeviceName, stoppingToken)) continue;
+
+                        await SendCommandAsync(a.DeviceName, "OFF", stoppingToken);
+                        await updateState(a.DeviceName, "Inactivo", stoppingToken);
+                    }
+
                     var toActivate = actuators
                         .Where(a => string.Equals(a.TriggerType, "Exceso", StringComparison.OrdinalIgnoreCase)
                                  || string.Equals(a.TriggerType, "Ambos", StringComparison.OrdinalIgnoreCase))
@@ -819,6 +879,34 @@ namespace ServicioSensorica.Worker
                 }
                 else if (isBelow)
                 {
+                    var toConsiderForOff = new List<dynamic>();
+
+                    foreach (var a in actuators)
+                    {
+                        var currentState = await GetActuatorState(a.DeviceName, stoppingToken);
+                        if (currentState == 1)
+                        {
+                            toConsiderForOff.Add(a);
+                        }
+                    }
+
+                    foreach (var a in toConsiderForOff)
+                    {
+
+                        bool shouldTurnOff = false;
+
+                        if (string.Equals(a.TriggerType, "Exceso", StringComparison.OrdinalIgnoreCase) && rule.Min.HasValue && value >= rule.Min.Value)
+                        {
+                            shouldTurnOff = true;
+                        }
+
+                        if (!shouldTurnOff) continue;
+                        if (!await IsInAutoMode(a.DeviceName, stoppingToken)) continue;
+
+                        await SendCommandAsync(a.DeviceName, "OFF", stoppingToken);
+                        await updateState(a.DeviceName, "Inactivo", stoppingToken);
+                    }
+
                     var toActivate = actuators
                         .Where(a => string.Equals(a.TriggerType, "Deficit", StringComparison.OrdinalIgnoreCase)
                                  || string.Equals(a.TriggerType, "Ambos", StringComparison.OrdinalIgnoreCase))
