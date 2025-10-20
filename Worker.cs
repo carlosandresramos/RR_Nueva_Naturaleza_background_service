@@ -19,6 +19,8 @@ namespace ServicioSensorica.Worker
         private SerialPort? _serialPort;
         private HubConnection _connection;
         private HubConnection _dosificadorConnection;
+        private HubConnection _sdConnection;
+        private bool _transferenciaEnCurso = false;
 
         private Dictionary<string, int> actuadores = new()
         {
@@ -40,6 +42,8 @@ namespace ServicioSensorica.Worker
             // Crear conexión del nuevo Hub de dosificadores con reconexión automática
             _dosificadorConnection = await CrearConexionDosificadores(stoppingToken);
 
+            _sdConnection = await CrearConexionSD(stoppingToken);
+
             // 4. Tu bucle principal original
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -55,6 +59,12 @@ namespace ServicioSensorica.Worker
                     {
                         _logger.LogWarning("SignalR (Dosificadores) desconectado, intentando reconectar...");
                         _dosificadorConnection = await CrearConexionDosificadores(stoppingToken);
+                    }
+
+                    if (_sdConnection.State == HubConnectionState.Disconnected)
+                    {
+                        _logger.LogWarning("SignalR (Transferencia SD) desconectado, intentando reconectar...");
+                        _sdConnection = await CrearConexionSD(stoppingToken);
                     }
 
                     if (_serialPort == null || !_serialPort.IsOpen)
@@ -198,6 +208,34 @@ namespace ServicioSensorica.Worker
                 }
             }
         }
+
+        private async Task<HubConnection> CrearConexionSD(CancellationToken stoppingToken)
+        {
+            HubConnection? connection = null;
+
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    connection = new HubConnectionBuilder()
+                        .WithUrl("http://localhost:5005/Hubs/SdTransfer")
+                        .WithAutomaticReconnect()
+                        .Build();
+
+                    await connection.StartAsync(stoppingToken);
+                    _logger.LogInformation("Conectado al Hub de Transferencia SD");
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error conectando con Hub de Transferencia SD. Reintentando en 5 segundos...");
+                    await Task.Delay(5000, stoppingToken);
+                }
+            }
+
+            return connection!;
+        }
+
 
         private async Task<HubConnection> CrearConexionDosificadores(CancellationToken stoppingToken)
         {
@@ -368,6 +406,16 @@ namespace ServicioSensorica.Worker
 
                 if (root.ValueKind == JsonValueKind.Array)
                 {
+                    if (!_transferenciaEnCurso)
+                    {
+                        _transferenciaEnCurso = true;
+
+                        if (_sdConnection != null && _sdConnection.State == HubConnectionState.Connected)
+                        {
+                            await _sdConnection.InvokeAsync("NotificarEstadoTransferencia", "Iniciando", cancellationToken: stoppingToken);
+                            _logger.LogInformation("Iniciando transferencia completa desde SD...");
+                        }
+                    }
                     // Si es un array, procesar cada objeto en él
                     foreach (var element in root.EnumerateArray())
                     {
@@ -376,9 +424,24 @@ namespace ServicioSensorica.Worker
                 }
                 else if (root.ValueKind == JsonValueKind.Object)
                 {
-                    // Si es un solo objeto, procesar como siempre
+                    if (_transferenciaEnCurso)
+                    {
+                        if (_sdConnection != null && _sdConnection.State == HubConnectionState.Connected)
+                        {
+                            await _sdConnection.InvokeAsync("NotificarEstadoTransferencia", "Finalizado", cancellationToken: stoppingToken);
+                            _logger.LogInformation("Transferencia completa desde SD finalizada.");
+                        }
+
+                        _transferenciaEnCurso = false;
+
+                        string comando = "RESET:ON";
+
+                        _serialPort.WriteLine(comando);
+
+                    }
                     await ProcessSingleMeasurementAsync(root, stoppingToken);
                 }
+
             }
             catch (Exception ex)
             {
